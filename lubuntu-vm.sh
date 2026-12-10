@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# lubuntu-vm.sh - Build a Lubuntu 26.04 desktop VM on Proxmox VE 9
+# lubuntu-vm.sh - Build a Lubuntu or Kubuntu 26.04 desktop VM on Proxmox VE 9
 # =============================================================================
 #
 # Run as root on the Proxmox host:   bash lubuntu-vm.sh
@@ -19,8 +19,8 @@
 #      SSH options, an optional root password and xrdp options.
 #   5. Creates the VM from the cloud image. cloud-init creates 'sadmin' and
 #      installs qemu-guest-agent + openssh-server on first boot.
-#   6. Through the guest agent (qm guest exec) it installs lubuntu-desktop
-#      (the package set the Lubuntu ISO installs), nala, runs nala upgrade,
+#   6. Through the guest agent (qm guest exec) it installs lubuntu-desktop or
+#      kubuntu-desktop (the package set the ISO installs), nala, runs nala upgrade,
 #      configures OpenSSH (optional key, optional PermitRootLogin yes, root
 #      password) and runs the newest c-nergy xrdp installer.
 #   7. Disables cloud-init, removes its config, reboots once to check the
@@ -76,6 +76,11 @@ DISK_SIZE="30"            # GiB
 DISK_CACHE="none"
 STORAGE="local-lvm"
 HN="lubuntu"
+FLAVOR="lubuntu"          # desktop flavor: lubuntu (LXQt) or kubuntu (KDE Plasma); see set_flavor
+DESKTOP_PKG="lubuntu-desktop"
+DESKTOP_EXTRA=""          # extra packages for the flavor (Kubuntu: its X11 session, for xrdp)
+DESKTOP_NAME="Lubuntu"
+XDG_DESKTOP="LXQt"        # XDG_CURRENT_DESKTOP passed to the xrdp installer
 BIOS="ovmf"
 CPU_TYPE="x86-64-v2-AES"
 CORE_COUNT="2"
@@ -105,6 +110,20 @@ GH_CONF_DIR="/root/.config/lubuntu-vm"    # upload settings (repo + token), root
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
+# set_flavor lubuntu|kubuntu: the desktop installed on top of the Ubuntu cloud
+# image. Every VM keeps the 'lubuntu' tag (this script's marker); a Kubuntu VM
+# also gets 'kubuntu', which is how Modify finds its flavor again.
+set_flavor() {
+  case "$1" in
+    # Kubuntu 26.04 logs in to Wayland only; xrdp needs an X11 session, which
+    # plasma-session-x11 still provides (not installed by default).
+    kubuntu) FLAVOR="kubuntu"; DESKTOP_PKG="kubuntu-desktop"; DESKTOP_EXTRA="plasma-session-x11"
+             DESKTOP_NAME="Kubuntu"; XDG_DESKTOP="KDE" ;;
+    *)       FLAVOR="lubuntu"; DESKTOP_PKG="lubuntu-desktop"; DESKTOP_EXTRA=""
+             DESKTOP_NAME="Lubuntu"; XDG_DESKTOP="LXQt" ;;
+  esac
+}
+
 msg_info()  { echo -e " ${YW}…${CL} $*"; }
 msg_ok()    { echo -e " ${GN}✓${CL} $*"; }
 msg_warn()  { echo -e " ${YW}!${CL} ${YW}$*${CL}"; }
@@ -536,8 +555,9 @@ ask_xrdp_and_browsers() {
 # 4. Create the VM
 # -----------------------------------------------------------------------------
 create_vm() {
-  msg_info "Creating Lubuntu ${LUBUNTU_SERIES} VM ${VMID} (${HN})"
-  local machine_opt="" cache_opt="" kb_opt=""
+  msg_info "Creating ${DESKTOP_NAME} ${LUBUNTU_SERIES} VM ${VMID} (${HN})"
+  local machine_opt="" cache_opt="" kb_opt="" tags="lubuntu"
+  [[ "$FLAVOR" == "lubuntu" ]] || tags="lubuntu;${FLAVOR}"
   [[ "$MACHINE_TYPE" == "q35" ]] && machine_opt="--machine q35"
   [[ "$DISK_CACHE" != "none" ]] && cache_opt=",cache=${DISK_CACHE}"
   [[ -n "$KEYBOARD" ]] && kb_opt="--keyboard ${KEYBOARD}"
@@ -551,7 +571,7 @@ create_vm() {
     --scsi0 "${STORAGE}:0,import-from=${IMAGE_PATH},discard=on,ssd=1,iothread=1${cache_opt}" \
     --boot order=scsi0 \
     --agent enabled=1 --vga "$DISPLAY_TYPE" --serial0 socket --tablet 1 --onboot 0 \
-    --tags lubuntu --description "Lubuntu ${LUBUNTU_SERIES} desktop, created by lubuntu-vm.sh" \
+    --tags "$tags" --description "${DESKTOP_NAME} ${LUBUNTU_SERIES} desktop, created by lubuntu-vm.sh" \
     $kb_opt >/dev/null
   VM_CREATED="yes"
 
@@ -780,13 +800,13 @@ install_browsers() {
 }
 
 install_desktop() {
-  guest_run "Installing the Lubuntu desktop (lubuntu-desktop, about 1-2 GB of downloads)" <<EOF
+  guest_run "Installing the ${DESKTOP_NAME} desktop (${DESKTOP_PKG}, about 1-3 GB of downloads)" <<EOF
 set -e
 exec > >(tee -a ${GUEST_LOG}) 2>&1
 apt-get update
-apt-get install -y lubuntu-desktop linux-generic
+apt-get install -y ${DESKTOP_PKG} ${DESKTOP_EXTRA} linux-generic
 systemctl set-default graphical.target
-# Groups the Lubuntu installer gives the first user (they exist only now).
+# Groups the Lubuntu/Kubuntu installer gives the first user (they exist only now).
 for g in lpadmin sambashare dip; do
   if getent group "\$g" >/dev/null; then usermod -aG "\$g" ${VM_USER}; fi
 done
@@ -890,7 +910,7 @@ sudo -u "\$VM_USER" unzip -o -q xrdp-installer.zip
 SCRIPT="\$(ls xrdp-installer-*.sh | sort -V | tail -n1)"
 chmod +x "\$SCRIPT"
 # shellcheck disable=SC2086
-sudo -u "\$VM_USER" -H env XDG_CURRENT_DESKTOP=LXQt bash "./\$SCRIPT" \$FLAGS </dev/null
+sudo -u "\$VM_USER" -H env XDG_CURRENT_DESKTOP=${XDG_DESKTOP} bash "./\$SCRIPT" \$FLAGS </dev/null
 systemctl enable xrdp
 EOF
 }
@@ -903,7 +923,7 @@ replace_firefox_snap() {
 set -e
 exec > >(tee -a ${GUEST_LOG}) 2>&1
 # Keep the desktop metapackage installed when firefox/snapd change below.
-apt-mark manual lubuntu-desktop >/dev/null 2>&1 || true
+apt-mark manual ${DESKTOP_PKG} >/dev/null 2>&1 || true
 
 if command -v snap >/dev/null 2>&1; then
   snap remove --purge firefox || true
@@ -1016,7 +1036,7 @@ shutdown_and_snapshot() {
 
   msg_info "Taking snapshot '${SNAPSHOT_NAME}'"
   qm snapshot "$VMID" "$SNAPSHOT_NAME" \
-    --description "Fresh Lubuntu ${LUBUNTU_SERIES} install: nala, upgrades, OpenSSH, qemu-guest-agent, xrdp$([[ "$INSTALL_BROWSERS" == yes ]] && echo ", Firefox (Mozilla deb), Brave, Brave Origin, no snap"). Created $(date '+%F %T')." >/dev/null
+    --description "Fresh ${DESKTOP_NAME} ${LUBUNTU_SERIES} install: nala, upgrades, OpenSSH, qemu-guest-agent, xrdp$([[ "$INSTALL_BROWSERS" == yes ]] && echo ", Firefox (Mozilla deb), Brave, Brave Origin, no snap"). Created $(date '+%F %T')." >/dev/null
   msg_ok "Snapshot '${SNAPSHOT_NAME}' created"
 }
 
@@ -1104,6 +1124,7 @@ load_vm() {
   NET0="$(sed -n 's/^net0: //p' <<<"$cfg")"
   MAC="$(grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' <<<"$NET0" | head -n1)"
   DISK_SIZE="$(sed -n 's/^scsi0: .*size=\([0-9]*\)G.*/\1/p' <<<"$cfg")"
+  if grep -q '^tags:.*kubuntu' <<<"$cfg"; then set_flavor kubuntu; else set_flavor lubuntu; fi
   VM_CREATED="no"   # never offer to destroy an existing VM on abort
 }
 
@@ -1134,7 +1155,7 @@ rerun_steps() {
       password "Change ${VM_USER}'s password" \
       xrdp "Reinstall xrdp" \
       browsers "Firefox from Mozilla, remove snap, Brave + Brave Origin" \
-      desktop "Reinstall lubuntu-desktop" \
+      desktop "Reinstall ${DESKTOP_PKG}" \
       back "Back"
     case "$step" in
       upgrade) install_nala_upgrade || true ;;
@@ -1166,7 +1187,7 @@ EOF
 modify_vm() {
   local choice v snaps snap name
   echo
-  echo " Lubuntu VMs created by this script:"
+  echo " Lubuntu and Kubuntu VMs created by this script:"
   qm list | awk 'NR==1 || $1 ~ /^[0-9]+$/' | while read -r id rest; do
     if [[ "$id" == VMID ]] || grep -q '^tags:.*lubuntu' "/etc/pve/qemu-server/${id}.conf" 2>/dev/null; then
       echo "   $id $rest"
@@ -1233,16 +1254,16 @@ modify_vm() {
 show_help() {
   cat <<EOF
 
- lubuntu-vm.sh - build and manage Lubuntu ${LUBUNTU_SERIES} desktop VMs on Proxmox VE 9
+ lubuntu-vm.sh - build and manage Lubuntu or Kubuntu ${LUBUNTU_SERIES} desktop VMs on Proxmox VE 9
 
  Usage (as root on the Proxmox host):
    bash -c "\$(curl -fsSL ${SCRIPT_URL})"
    bash lubuntu-vm.sh [--help]
 
  Main menu:
-   1) Create a new Lubuntu VM
+   1) Create a new Lubuntu or Kubuntu VM
         Fully unattended: Ubuntu ${LUBUNTU_SERIES} cloud image + cloud-init, then
-        lubuntu-desktop, nala + upgrade, OpenSSH, guest agent, xrdp and
+        lubuntu-desktop (LXQt) or kubuntu-desktop (KDE Plasma), nala + upgrade, OpenSSH, guest agent, xrdp and
         (optionally) Firefox from Mozilla, no snap, Brave + Brave Origin.
         Ends with the snapshot '${SNAPSHOT_NAME}'.
    2) Modify an existing VM
@@ -1279,7 +1300,7 @@ EOF
 uninstall_vm() {
   local id again tagged snapcount f
   echo
-  echo " Lubuntu VMs created by this script:"
+  echo " Lubuntu and Kubuntu VMs created by this script:"
   qm list | awk 'NR==1 || $1 ~ /^[0-9]+$/' | while read -r vid rest; do
     if [[ "$vid" == VMID ]] || grep -q '^tags:.*lubuntu' "/etc/pve/qemu-server/${vid}.conf" 2>/dev/null; then
       echo "   $vid $rest"
@@ -1396,7 +1417,7 @@ main() {
   while true; do
     echo
     choose mode "What do you want to do?" 1 \
-      new "Create a new Lubuntu VM" \
+      new "Create a new Lubuntu or Kubuntu VM" \
       modify "Modify an existing VM (rerun steps, hardware, snapshots)" \
       uninstall "Uninstall (remove a VM and/or this script's files)" \
       help "Help" \
@@ -1414,6 +1435,11 @@ main() {
   ensure_snippet_storage
 
   echo
+  choose FLAVOR "Desktop:" 1 lubuntu "Lubuntu (LXQt, light)" kubuntu "Kubuntu (KDE Plasma, about 2 GB more RAM in use)"
+  set_flavor "$FLAVOR"
+  [[ "$HN" != "lubuntu" ]] || HN="$FLAVOR"
+
+  echo
   echo " Default settings: q35, UEFI, VirtIO-GPU, 2 CPU cores, 30 GiB disk (cache none)"
   echo " on ${STORAGE}, bridge ${BRG}. You pick the RAM size."
   if ask_yn "Use the default settings? (n = advanced settings)" y; then
@@ -1426,7 +1452,7 @@ main() {
   header_info
   echo -e " ${BOLD}VM ${VMID}${CL}: ${HN}, ${MACHINE_TYPE}/${BIOS}, ${CORE_COUNT} cores (${CPU_TYPE}), ${RAM_SIZE} MiB RAM,"
   echo -e "        ${DISK_SIZE} GiB on ${STORAGE} (cache ${DISK_CACHE}), ${BRG} ${MAC}${VLAN}${MTU}"
-  echo -e " Image: ${CLOUD_IMAGE_NAME} + lubuntu-desktop"
+  echo -e " Image: ${CLOUD_IMAGE_NAME} + ${DESKTOP_PKG}"
   echo -e " SSH:   key $([[ -n "$SSH_PUBKEY" ]] && echo yes || echo no), PermitRootLogin ${PERMIT_ROOT}"
   echo -e " Root:  password $([[ -n "$ROOT_PW" ]] && echo set || echo "not set")"
   echo -e " xrdp:  flags '${XRDP_FLAGS:-none}'   Display: ${DISPLAY_TYPE}   Browsers/no snap: ${INSTALL_BROWSERS}"
@@ -1446,7 +1472,7 @@ main() {
   shutdown_and_snapshot
 
   echo
-  msg_ok "${GN}Done.${CL} Lubuntu ${LUBUNTU_SERIES} VM ${VMID} (${HN}) is ready, with snapshot '${SNAPSHOT_NAME}'."
+  msg_ok "${GN}Done.${CL} ${DESKTOP_NAME} ${LUBUNTU_SERIES} VM ${VMID} (${HN}) is ready, with snapshot '${SNAPSHOT_NAME}'."
   [[ -z "${VM_IP:-}" ]] || echo -e "   Start it, then connect with ${BL}ssh ${VM_USER}@${VM_IP}${CL} or RDP to ${BL}${VM_IP}:3389${CL}"
   if [[ "$PERMIT_ROOT" == "yes" ]]; then
     msg_warn "Reminder: PermitRootLogin yes is enabled. Keep this VM on a trusted network."
