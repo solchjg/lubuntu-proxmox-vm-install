@@ -91,3 +91,9 @@ Ctrl+C, or answering *n* when asked to keep waiting, asks `Delete VM <id> and al
 - The VM needs internet access (DHCP) on the chosen bridge.
 - The c-nergy installer officially lists standard Ubuntu 22.04 to 25.x. It may complain about Lubuntu or 26.04, which is why the xrdp step does not stop the script when it fails.
 - If you choose not to start the VM, cloud-init still runs when you start it later, but the desktop, nala, SSH and xrdp steps are skipped.
+
+## Next step: Claude Code
+
+To turn the new VM into a Claude Code development box, run the Lubuntu
+deployer from [`solchjg/claude-code-install-scripts`](https://github.com/solchjg/claude-code-install-scripts)
+inside it (`sudo bash Claude_Code_Lubuntu_Deployer.sh`).
